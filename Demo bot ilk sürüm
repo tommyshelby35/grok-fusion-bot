@@ -1,0 +1,150 @@
+
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GROK FUSION BOT</title>
+<style>
+body{background:#101827;color:#fff;font-family:Arial;padding:16px}
+.card{background:#1e293b;padding:16px;border-radius:12px;margin:12px 0}
+h2{color:#38d9a9}
+button{background:#16a085;color:white;border:0;padding:13px;border-radius:8px;width:100%;font-weight:bold}
+small{color:#aab7c4}.green{color:#38d9a9}.red{color:#ff7777}
+</style>
+</head>
+<body>
+<h2>GROK FUSION BOT</h2>
+<div class="card">
+  <b>● DEMO MODE</b>
+  <p>Bot durumu: <span id="status">Bekliyor</span></p>
+  <p>Sanal bakiye: <b id="balance">100.00</b> USDC</p>
+  <p>Toplam kâr/zarar: <b id="pnl">0.00</b> USDC</p>
+  <p>Açık pozisyon: <b id="count">0</b> / 2</p>
+  <button id="start">BOTU BAŞLAT</button>
+  <button id="stop" style="background:#b94b4b;margin-top:8px">BOTU DURDUR</button>
+</div>
+<div class="card">
+<h3>İşlem geçmişi</h3>
+<div id="log">Henüz işlem yok.</div>
+</div>
+<div class="card">
+<h3>Açık işlemler</h3>
+<div id="positions">Pozisyon bulunmuyor.</div>
+</div>
+<div class="card">
+<h3>Tarama sonuçları</h3>
+<div id="scan">Henüz tarama yapılmadı.</div>
+<small>Veri kaynağı: DEX Screener</small>
+</div>
+<script>
+const API="https://api.dexscreener.com";
+let balance=100, realized=0, positions=[];
+let running=false, busy=false, timer=null;
+const $=id=>document.getElementById(id);
+const log=(s)=>{$("log").innerHTML=
+"<p>"+new Date().toLocaleTimeString()+" — "+s+"</p>"+$("log").innerHTML};
+function render(){
+$("balance").textContent=balance.toFixed(2);
+$("pnl").textContent=realized.toFixed(2);
+$("count").textContent=positions.length;
+$("positions").innerHTML=positions.length?positions.map(p=>
+`<p>${p.symbol}: ${p.amount.toFixed(2)} USDC<br>
+Giriş: ${p.entry} | Güncel: ${p.price}<br>
+P/L: ${((p.price/p.entry-1)*100).toFixed(2)}%</p>`
+).join(""):"Pozisyon bulunmuyor.";
+}
+async function scan(){
+if(!running||busy)return;
+busy=true;
+try{
+$("status").textContent="Coinler taranıyor...";
+const r=await fetch(API+"/token-profiles/latest/v1");
+if(!r.ok)throw Error("Piyasa verisi alınamadı");
+const profiles=await r.json();
+const tokens=profiles.filter(x=>x.chainId==="solana").slice(0,15);
+let candidates=[];
+for(const t of tokens){
+try{
+const pr=await fetch(API+"/token-pairs/v1/solana/"+t.tokenAddress);
+if(!pr.ok)continue;
+const pairs=await pr.json();
+if(!Array.isArray(pairs)||!pairs.length)continue;
+const p=pairs.sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+const liq=p.liquidity?.usd||0;
+const vol=p.volume?.h24||0;
+const tx=(p.txns?.h1?.buys||0)+(p.txns?.h1?.sells||0);
+const change=p.priceChange?.h1||0;
+let score=0;
+if(liq>=25000)score+=40;
+if(vol>=10000)score+=25;
+if(tx>=20)score+=20;
+if(change>0)score+=15;
+if(liq>=25000&&vol>=10000&&score>=75&&Number(p.priceUsd)>0){
+candidates.push({symbol:p.baseToken?.symbol||"TOKEN",
+address:t.tokenAddress,price:Number(p.priceUsd),score,liq});
+}
+}catch(e){}
+}
+candidates.sort((a,b)=>b.score-a.score);
+$("scan").innerHTML=candidates.slice(0,8).map(c=>
+`<p>${c.symbol} | Puan: ${c.score} | Likidite: $${Math.round(c.liq).toLocaleString()}</p>`
+).join("")||"Şartları karşılayan coin bulunamadı.";
+for(const c of candidates){
+if(positions.length>=2||balance<5)break;
+if(positions.some(p=>p.address===c.address))continue;
+positions.push({...c,entry:c.price,amount:5,qty:5/c.price});
+balance-=5;
+log("SANAL ALIŞ: "+c.symbol+" — 5 USDC");
+}
+await updatePositions();
+$("status").textContent="Çalışıyor";
+render();
+}catch(e){
+$("status").textContent="Veri hatası: "+e.message;
+log("Tarama hatası: "+e.message);
+}finally{busy=false;}
+}
+async function updatePositions(){
+for(let i=positions.length-1;i>=0;i--){
+const p=positions[i];
+try{
+const r=await fetch(API+"/token-pairs/v1/solana/"+p.address);
+if(!r.ok)continue;
+const pairs=await r.json();
+if(!Array.isArray(pairs)||!pairs.length)continue;
+const pair=pairs.sort((a,b)=>(b.liquidity?.usd||0)-(a.liquidity?.usd||0))[0];
+const price=Number(pair.priceUsd);
+if(!price)continue;
+p.price=price;
+const change=price/p.entry-1;
+if(change>=0.03||change<=-0.02){
+const proceeds=p.qty*price;
+const profit=proceeds-p.amount;
+balance+=proceeds;
+realized+=profit;
+log("SANAL SATIŞ: "+p.symbol+" | "+profit.toFixed(3)+" USDC");
+positions.splice(i,1);
+}
+}catch(e){}
+}
+render();
+}
+$("start").onclick=()=>{
+if(running)return;
+running=true;
+$("status").textContent="Başlatılıyor";
+log("Bot başlatıldı — DEMO");
+scan();
+timer=setInterval(scan,30000);
+};
+$("stop").onclick=()=>{
+running=false;
+clearInterval(timer);
+$("status").textContent="Durduruldu";
+log("Bot durduruldu. Açık pozisyonlar sanal olarak korunuyor.");
+};
+render();
+</script>
+</body>
+</html>
